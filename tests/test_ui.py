@@ -47,8 +47,8 @@ def test_overview(client):
     ui = AppTest.from_file(str(UI), default_timeout=15).run()
     assert not ui.exception
     assert ui.main.title[0].value == "Overview"
-    assert metrics(ui) == {"Total tickets": "500", "Resolved": "327", "Unresolved": "173",
-                           "Resolution rate": "65.4%"}
+    assert [m.value for m in ui.metric] == ["500", "327", "173", "65.4%", "31", "18", "28"]
+    assert "Recommended actions" in [s.value for s in ui.subheader]
     assert not ui.error, [e.value for e in ui.error]
     assert len(ui.get(CHART)) == 4
     assert ui.sidebar.expander[0].label == "Connection details"
@@ -62,6 +62,7 @@ def test_overview_uses_api_values(monkeypatch):
                              "last_ticket": "2025-01-02 00:00", "as_of": "2025-01-02 00:00"},
                     "llm": {"provider": "groq", "model": "m", "configured": True}},
         "/anomalies": {"total": 0, "by_type": {}, "anomalies": []},
+        "/analytics/recommendations": {"actions": []},
     }
     monkeypatch.setattr(httpx, "request", lambda method, url, **kw: httpx.Response(
         200, json=replies[httpx.URL(url).path]))
@@ -76,7 +77,7 @@ def test_single_number_is_shown_as_metric(client):
     app.state.engine.llm = FakeLLM("SELECT COUNT(*) AS open_tickets FROM tickets WHERE status='Open'",
                                    "There are {open_tickets} open tickets.")
     ui = open_page("Ask a question")
-    ui.button(key="suggestion_0").click().run()
+    ui.button(key="suggest_Open tickets").click().run()
     assert ui.text_area(key="question").value == "How many tickets are currently open?"
     assert not ui.text  # a suggestion only fills the input; it does not run the query
     next(b for b in ui.button if b.label == "Run query").click().run()
@@ -89,6 +90,24 @@ def test_single_number_is_shown_as_metric(client):
     ui.radio[0].set_value("Review anomalies").run()
     ui.radio[0].set_value("Ask a question").run()
     assert metrics(ui) == {"Open tickets": "111"}  # the last result survives page changes
+
+
+def test_average_rating_is_shown_with_its_sample_size(client):
+    app.state.engine.llm = FakeLLM(
+        "SELECT ROUND(AVG(customer_rating), 2) AS avg_rating, COUNT(customer_rating) AS rating_count "
+        "FROM tickets", "The average is {avg_rating} from {rating_count} ratings.")
+    ui = open_page("Ask a question")
+    ui.text_area(key="question").input("What is the average rating?")
+    next(b for b in ui.button if b.label == "Run query").click().run()
+    assert not ui.exception
+    assert metrics(ui) == {"Avg rating": "3.75", "Rating count": "327"}
+    assert not ui.dataframe
+
+
+def test_issue_analysis_page(client):
+    ui = open_page("Issue analysis")
+    assert ui.main.title[0].value == "Issue analysis"
+    assert len(ui.dataframe[0].value) == 26
 
 
 def test_detailed_result_is_shown_as_table(client):

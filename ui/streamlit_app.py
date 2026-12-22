@@ -6,12 +6,9 @@ import httpx
 import pandas as pd
 import streamlit as st
 
+from ui.business_ui import question_box, show_issue_analysis, show_recommendations
+
 API = os.getenv("API_URL", "http://127.0.0.1:8000")
-SUGGESTIONS = {  # button label: question placed in the input
-    "Open tickets": "How many tickets are currently open?",
-    "Top agent this month": "Which agent resolved the most tickets this month?",
-    "Slow Critical tickets": "Show me all Critical tickets not resolved within 12 hours.",
-}
 ANOMALY_NAMES = {
     "stale_high_priority": "Overdue high-priority ticket",
     "long_resolution": "Unusually long resolution",
@@ -40,10 +37,6 @@ def call(method: str, path: str, **kwargs):
     return response.json()
 
 
-def use_suggestion(text):
-    st.session_state.question = text
-
-
 def bar_chart(counts: dict, total: int):
     """Horizontal bars labelled with the count and share, in the order given."""
     frame = pd.DataFrame({"name": list(counts), "count": list(counts.values())})
@@ -63,26 +56,7 @@ def bar_chart(counts: dict, total: int):
     st.altair_chart((bars + labels).properties(width="container", height=36 * len(frame) + 10))
 
 
-def show_overview_page(health):
-    data = health["data"]
-    status, total = data["status_counts"], data["tickets"]
-    resolved = status.get("Resolved", 0)
-    st.title("Overview")
-    st.caption(f"Support tickets created {data['first_ticket'][:10]} to {data['last_ticket'][:10]}.")
-    cols = st.columns(4)
-    cols[0].metric("Total tickets", f"{total:,}")
-    cols[1].metric("Resolved", f"{resolved:,}")
-    cols[2].metric("Unresolved", f"{total - resolved:,}", help="Open and Escalated tickets.")
-    cols[3].metric("Resolution rate", f"{resolved / total:.1%}", help="Resolved tickets / all tickets.")
-
-    left, right = st.columns(2, gap="large")
-    with left:
-        st.subheader("Tickets by status")
-        bar_chart(status, total)
-    with right:
-        st.subheader("Tickets by category")
-        bar_chart(data["category_counts"], total)
-
+def show_anomaly_summary():
     result = call("GET", "/anomalies")
     if result is None:
         return
@@ -105,17 +79,44 @@ def show_overview_page(health):
         bar_chart({s.title(): severities.count(s) for s in SEVERITIES}, result["total"])
 
 
-def single_number(reply):
-    """Return (label, value) if the result is one number, otherwise None."""
-    if len(reply["rows"]) != 1 or len(reply["columns"]) != 1:
-        return None
-    name = reply["columns"][0]
-    value = reply["rows"][0][name]
-    if not isinstance(value, (int, float)):
-        return None
-    text = f"{value:,.2f}".rstrip("0").rstrip(".") if isinstance(value, float) else f"{value:,}"
-    label = name.replace("_", " ")
-    return label[:1].upper() + label[1:], text
+def show_overview_page(health):
+    data = health["data"]
+    status, total = data["status_counts"], data["tickets"]
+    resolved = status.get("Resolved", 0)
+    st.title("Overview")
+    st.caption(f"Support tickets created {data['first_ticket'][:10]} to {data['last_ticket'][:10]}.")
+    cols = st.columns(4)
+    cols[0].metric("Total tickets", f"{total:,}")
+    cols[1].metric("Resolved", f"{resolved:,}")
+    cols[2].metric("Unresolved", f"{total - resolved:,}", help="Open and Escalated tickets.")
+    cols[3].metric("Resolution rate", f"{resolved / total:.1%}", help="Resolved tickets / all tickets.")
+
+    left, right = st.columns(2, gap="large")
+    with left:
+        st.subheader("Tickets by status")
+        bar_chart(status, total)
+    with right:
+        st.subheader("Tickets by category")
+        bar_chart(data["category_counts"], total)
+
+    show_anomaly_summary()
+    st.divider()
+    show_recommendations(call)
+
+
+def number_metrics(reply):
+    """Return (label, value) pairs if the result is one row of numbers, otherwise []."""
+    if len(reply["rows"]) != 1 or len(reply["columns"]) > 4:
+        return []
+    pairs = []
+    for name in reply["columns"]:
+        value = reply["rows"][0][name]
+        if not isinstance(value, (int, float)):
+            return []
+        text = f"{value:,.2f}".rstrip("0").rstrip(".") if isinstance(value, float) else f"{value:,}"
+        label = name.replace("_", " ")
+        pairs.append((label[:1].upper() + label[1:], text))
+    return pairs
 
 
 def show_question_page(health):
@@ -126,15 +127,7 @@ def show_question_page(health):
         st.warning("Question answering needs an LLM. Set GROQ_API_KEY in .env "
                    "or configure Ollama, then restart the app. Anomaly review is still available.")
 
-    st.caption("Suggested questions")
-    for i, (col, label) in enumerate(zip(st.columns(len(SUGGESTIONS)), SUGGESTIONS)):
-        text = SUGGESTIONS[label]
-        col.button(label, key=f"suggestion_{i}", help=text, on_click=use_suggestion, args=(text,))
-    with st.form("ask"):
-        question = st.text_area("Your question", key="question", height=100,
-                                placeholder="e.g. How many Critical tickets are unresolved?",
-                                max_chars=500)
-        submitted = st.form_submit_button("Run query", type="primary", disabled=not configured)
+    question, submitted = question_box(configured)
 
     if submitted:
         st.session_state.pop("reply", None)
@@ -162,9 +155,10 @@ def show_question_page(health):
     rows = reply["rows"]
     if rows:
         frame = pd.DataFrame(rows, columns=reply["columns"])
-        number = single_number(reply)
-        if number:
-            st.metric(*number)
+        numbers = number_metrics(reply)
+        if numbers:
+            for col, (label, value) in zip(st.columns(4), numbers):
+                col.metric(label, value)
         else:
             st.dataframe(frame, hide_index=True)
         st.download_button("Download result (CSV)", frame.to_csv(index=False),
@@ -244,7 +238,7 @@ def main():
 
     with st.sidebar:
         st.title("Support Ticket AI")
-        page = st.radio("Page", ["Overview", "Ask a question", "Review anomalies"],
+        page = st.radio("Page", ["Overview", "Ask a question", "Review anomalies", "Issue analysis"],
                         label_visibility="collapsed")
         st.divider()
         st.caption(f"Data snapshot: {data['as_of']}. Relative dates such as \"this week\" "
@@ -259,8 +253,10 @@ def main():
         show_overview_page(health)
     elif page == "Ask a question":
         show_question_page(health)
-    else:
+    elif page == "Review anomalies":
         show_anomaly_page()
+    else:
+        show_issue_analysis(call)
 
 
 main()

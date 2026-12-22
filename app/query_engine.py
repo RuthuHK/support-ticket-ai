@@ -9,6 +9,10 @@ from app.prompts import build_system_prompt
 
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# Recognize direct AVG/COUNT of this column, including a table qualifier.
+RATING_COLUMN = r'(?:[\w]+\s*\.\s*)?["`\[]?customer_rating["`\]]?'
+RATING_AVERAGE = re.compile(r"\bAVG\s*\(\s*" + RATING_COLUMN + r"\s*\)", re.I)
+RATING_COUNT = re.compile(r"\bCOUNT\s*\(\s*" + RATING_COLUMN + r"\s*\)", re.I)
 
 
 class QueryEngine:
@@ -24,7 +28,7 @@ class QueryEngine:
         if not plan["answerable"]:
             return self._response(question, plan)
         try:
-            result = run_select(self.db_path, plan["sql"])
+            result = self._run(plan["sql"])
         except QueryError as exc:
             # One repair attempt: show the model its own SQL and the database error.
             messages += [{"role": "assistant", "content": json.dumps(plan)},
@@ -33,9 +37,25 @@ class QueryEngine:
             plan = self._plan(messages)
             if not plan["answerable"]:
                 return self._response(question, plan)
+            # Accept valid SQL here even without a count: some questions only compare with an average.
             result = run_select(self.db_path, plan["sql"])
-        plan["answer"] = render_answer(plan["answer"], result, f"{question} {plan['sql']}")
+        template = plan["answer"]
+        plan["answer"] = render_answer(template, result, f"{question} {plan['sql']}")
+        if (RATING_AVERAGE.search(plan["sql"]) and len(result["rows"]) == 1
+                and "rating_count" in result["rows"][0]
+                and "{rating_count}" not in template):
+            plan["answer"] += f" Based on {result['rows'][0]['rating_count']} non-missing ratings."
         return self._response(question, plan, result)
+
+    def _run(self, sql: str) -> dict:
+        """Require a sample count for the common direct average-rating query."""
+        result = run_select(self.db_path, sql)
+        if RATING_AVERAGE.search(sql) and (
+            "rating_count" not in result["columns"] or not RATING_COUNT.search(sql)
+        ):
+            raise QueryError("Average customer rating needs COUNT(customer_rating) AS rating_count "
+                             "with the same filters and grouping.")
+        return result
 
     def _plan(self, messages: list[dict]) -> dict:
         """Call the LLM and check the shape of its reply before trusting it."""

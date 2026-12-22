@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.analytics_api import router as analytics_router
 from app.config import load_settings
 from app.database import QueryError, run_select
 from app.ingest import build_database
@@ -25,6 +26,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Support Ticket AI", version="1.0.0", lifespan=lifespan)
+app.include_router(analytics_router)
 
 
 class Question(BaseModel):

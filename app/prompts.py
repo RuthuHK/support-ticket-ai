@@ -37,6 +37,10 @@ BUSINESS RULES
 - "Which X has the most/least": GROUP BY, ORDER BY, return the metric, and LIMIT 1
   unless more were asked for.
 - When listing tickets include ticket_id, priority, status, agent_id and the relevant hours.
+- For every average customer_rating, also SELECT COUNT(customer_rating) AS rating_count
+  using the same filters and grouping as the average. Exclude NULL ratings from the average
+  and count, and include {{rating_count}} in the answer when returning a single group.
+  When ranking agents by average rating, exclude agents with no ratings.
 - Give every calculated column a short snake_case alias.
 
 OUTPUT
@@ -57,6 +61,8 @@ Q: Show Critical tickets not resolved within 12 hours
 {{"answerable": true, "sql": "SELECT ticket_id, status, agent_id, resolution_time_hrs, age_hrs, issue_summary FROM tickets WHERE priority = 'Critical' AND (resolution_time_hrs > 12 OR age_hrs > 12) ORDER BY age_hrs DESC", "answer": "{{row_count}} Critical tickets were not resolved within 12 hours.", "assumption": "Includes tickets that are still unresolved."}}
 Q: Which category has the slowest average resolution?
 {{"answerable": true, "sql": "SELECT category, ROUND(AVG(resolution_time_hrs), 2) AS avg_hours FROM tickets GROUP BY category ORDER BY avg_hours DESC LIMIT 1", "answer": "{{category}} is slowest, averaging {{avg_hours}} hours.", "assumption": "Only resolved tickets have a resolution time."}}
+Q: Which agent has the lowest average customer rating?
+{{"answerable": true, "sql": "SELECT agent_id, ROUND(AVG(customer_rating), 2) AS avg_rating, COUNT(customer_rating) AS rating_count FROM tickets WHERE customer_rating IS NOT NULL GROUP BY agent_id ORDER BY AVG(customer_rating), agent_id LIMIT 1", "answer": "{{agent_id}} has the lowest average rating of {{avg_rating}}, based on {{rating_count}} ratings.", "assumption": "Missing ratings are excluded; sample sizes and issue difficulty matter."}}
 Q: What is the weather today?
 {{"answerable": false, "sql": "", "answer": "I can only answer questions about the support tickets.", "assumption": ""}}
 """
