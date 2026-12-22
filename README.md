@@ -1,170 +1,127 @@
-# Support Ticket AI
+Support Ticket AI
+AI Intern assessment for DOTMappers / Traffic Radius.
 
-Ask questions about 500 customer support tickets in plain English, and see which tickets look
-abnormal. Python only, zero cost, started with one command.
+The project works with a dataset of 500 customer support tickets. The idea is to let a support manager ask questions about the data without writing SQL, while also making it easier to spot tickets that need attention.
 
-## Setup
+There are four sections in the Streamlit app:
+- Overview – ticket counts, resolution rate, a breakdown by status and category, and suggested actions.
+- Ask a question – enter a question in plain English and view the answer, the data behind it and the generated SQL.
+- Review anomalies – see why a ticket was flagged, filter by type or severity, and export the results.
+- Issue analysis – find recurring complaints, check agent workloads and compare tickets against adjustable resolution targets.
+The question-answering part uses an LLM. The other sections use SQL and rule-based calculations, so they also work without an LLM API key.
+Running the project
+Python 3.10 or newer is required. Run the following commands from the project folder.
 
-Needs Python 3.10 or newer.
-
-```bash
+Windows (PowerShell)
 python -m venv .venv
-.venv\Scripts\activate            # Windows
-# source .venv/bin/activate       # macOS / Linux
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env            # Windows  (macOS / Linux: cp .env.example .env)
-```
+Copy-Item .env.example .env
+macOS / Linux
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+Model configuration
+There are two options in .env:
+- Groq (default): Get a free-tier API key from https://console.groq.com/keys and set GROQ_API_KEY. The default model is openai/gpt-oss-120b.
+- Ollama: If you prefer to run a model locally, install and start Ollama, run ollama pull qwen2.5-coder:7b and switch to option B in .env. Local model performance depends on the available hardware. The evaluation results below are from Groq.
+The .env file is not tracked by Git. Keep your API key in that file, not in the source code.
 
-Pick an LLM in `.env`:
-
-- **Groq free tier (default):** create a free key at https://console.groq.com/keys and set `GROQ_API_KEY`.
-- **Ollama (local):** run `ollama pull qwen2.5-coder:7b`, then switch to option B in `.env`.
-
-Start everything:
-
-```bash
+Start the API and UI together:
 python run.py
-```
+- Streamlit: http://localhost:8501
+- API documentation: http://127.0.0.1:8000/docs
+If no model is configured, the app still starts and the analytics and anomaly views remain available. Natural language queries require a working model.
+How it works
+At startup:
+CSV -> app/ingest.py + app/anomalies.py -> SQLite (tickets, anomalies)
 
-- UI: http://localhost:8501
-- API docs: http://127.0.0.1:8000/docs
+When the user makes a request:
+Streamlit -> FastAPI
+              |-- /query -> query engine -> LLM (generate SQL)
+              |               |
+              |               +-> read-only SQL -> SQLite -> answer
+              |
+              |-- /anomalies -> SQLite
+              |-- /analytics/* -> app/analytics.py -> SQLite
+              +-- /health -> service and dataset summary
+The query engine is in app/query_engine.py. It uses app/llm.py and app/prompts.py to generate a query, then app/database.py to execute it. The HTTP routes are in app/main.py and app/analytics_api.py.
+Design decisions
+- Text-to-SQL: Most of the example questions involve counting, filtering or calculating averages. SQL is a good fit for those operations. A retrieval-based approach would still need a way to aggregate all matching records accurately, rather than just returning a few similar rows.
+- SQLite: For 500 rows, a separate database server is unnecessary. If this were a larger application with many users and frequent updates, I would consider PostgreSQL.
+- Answer templates: The LLM generates SQL and a template for the answer. The application executes the SQL and fills the template with the returned values. This reduces the chance of the model making up numbers and usually needs only one LLM call. It does not guarantee that the model interpreted the question correctly.
+- Rule-based anomaly detection: The dataset has no labelled anomalies. Statistical thresholds and business rules are simple to implement, and the support manager can see why each ticket was flagged. I considered Isolation Forest but chose rules for the smaller dataset and explainability.
+- Anomalies in SQLite: Saving anomaly flags in a separate table means questions about flags can be handled by the same query engine.
+- Model integration: Groq and Ollama are accessed through the same OpenAI-compatible HTTP client. Switching providers is a configuration change. A larger orchestration framework was not necessary for this workflow.
+SQL safety
+Generated SQL is treated as untrusted input. Queries use a read-only SQLite connection and an authorizer that blocks write operations and other disallowed actions. The application permits one statement at a time, limits the returned data to 200 rows and applies a three-second execution timeout. It allows one retry if the generated SQL fails.
+Anomaly detection
+Rule	How a ticket is flagged	Flags
+long_resolution	Resolution time is above Q3 + 1.5 × IQR for its priority group	18
+stale_high_priority	A High or Critical ticket is unresolved for over 24 hours	80
+resolved_before_response	Recorded resolution time is shorter than the response time	28
+The IQR thresholds calculated from this dataset are 9.8 hours for Critical, 19.4 for High, 38.3 for Medium and 74.5 for Low. I used separate thresholds because expected resolution times can differ substantially across priority levels.
+Additional analysis
+While looking through the ticket descriptions, I noticed repeated complaints. I added a recurring-issue view to group matching descriptions, show how many are unresolved and identify issues that may be worth investigating together.
 
-Without a key the app still starts, and anomaly detection works. Only questions need the LLM.
+The agent workload view shows assigned and unresolved tickets, average resolution time, and average customer rating with the number of observations. It is intended to help with workload review, not to rate employees.
 
-The UI has four pages:
-
-- **Overview:** ticket counts, resolution rate, status and category breakdowns, an anomaly
-  summary and recommended actions.
-- **Ask a question:** suggested questions, answers, the generated SQL and CSV export.
-- **Review anomalies:** type and severity filters, the reason for each flag and CSV export.
-- **Issue analysis:** recurring issues, agent workload, and resolution targets you can adjust.
-
-Only **Ask a question** uses the LLM. Every other figure comes from fixed SQL and rules in the API. "Unresolved" includes Open and Escalated.
-
-## Architecture
-
-```
-support_tickets.csv
-      |  validate, type, derive age_hrs          app/ingest.py
-      v
-SQLite: tickets + anomalies  <-- rules            app/anomalies.py
-      ^
-      |  read-only, guarded SELECT                app/database.py
-      |
-Query engine                                      app/query_engine.py
-      |  question -> LLM -> {sql, answer template} -> run -> fill template
-      |  one retry if the SQL fails               app/llm.py, app/prompts.py
-      v
-FastAPI: /query  /anomalies  /health              app/main.py
-         /analytics/*  (fixed SQL, no LLM)        app/analytics_api.py, app/analytics.py
-      ^
-      |  HTTP
-Streamlit UI                                      ui/streamlit_app.py, ui/business_ui.py
-```
-
-### Why it is built this way
-
-| Decision | Reason | Alternative considered |
-|---|---|---|
-| Text-to-SQL | The questions are counts, averages and filters. SQL computes these exactly. | RAG retrieves a few similar rows, so it cannot count 500 of them. |
-| SQLite | No server to install, and it is ample for 500 rows. | Postgres is the choice for many users or live data. |
-| LLM returns an answer *template*, not figures | Values are filled in from the query result, so the LLM cannot misreport them. It also needs one call per question instead of two, which matters on a free tier. | A second LLM call reads more naturally but can misquote numbers. |
-| Rules and statistics for anomalies | Every flag has a reason a support manager can check. | Isolation Forest is harder to explain, and there are no labels to tune it with. |
-| Anomalies stored as a table | "Any anomalies this week?" uses the same path as every other question. | A separate intent router is one more thing that can go wrong. |
-| Groq and Ollama through one client | Both accept the OpenAI request format, so switching is a config change. | LangChain adds a large dependency for a single call. |
-
-### SQL safety
-
-SQL from an LLM is untrusted, so there are several layers: a read-only connection, a SQLite
-authorizer that denies anything except reading, one statement at a time, a 3 second timeout and a
-200 row limit.
-
-### Anomaly rules
-
-| Type | Rule | Flags |
-|---|---|---|
-| `long_resolution` | Above Q3 + 1.5 x IQR **for that priority** (Critical 9.8h, High 19.4h, Medium 38.3h, Low 74.5h) | 18 |
-| `stale_high_priority` | High or Critical, unresolved for more than 24 hours | 80 |
-| `resolved_before_response` | Resolved before the first response, so probably a logging error | 28 |
-
-## API
-
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/query` | Body `{"question": "..."}`. Returns the answer, SQL, assumption and rows. |
-| GET | `/anomalies` | Optional `type` and `severity` filters |
-| GET | `/analytics/issues` | Issue descriptions reported at least `min_reports` times (default 2) |
-| GET | `/analytics/agents` | Workload, average resolution time and average rating per agent, with sample sizes |
-| GET | `/analytics/recommendations` | Rule-based suggested actions with ticket counts |
-| GET | `/analytics/sla` | Tickets compared with `critical`, `high` and `medium` targets in hours (default 12, 24, 48) |
-| GET | `/health` | Service status, ticket counts by status and category, and LLM configuration |
-
-Errors: `422` for invalid input or a question that could not become valid SQL, `503` for LLM problems.
-
-## Example queries
-
-These expected values come from hand-written SQL in `eval/run_eval.py`.
-
-| Question | Expected result |
-|---|---|
-| How many tickets are currently open? | 111 |
-| Which agent resolved the most tickets this month? | AGT-01, with 16 |
-| Show me all Critical tickets not resolved within 12 hours. | 34 tickets (3 resolved late, 31 unresolved) |
-| What is the average customer rating for Technical category tickets? | 3.74 |
-| Are there any anomalies in resolution times this week? | 5 tickets |
-| Which agent has the lowest average customer rating? | AGT-08, at 3.48 from 25 ratings |
-
-### Eval results
-
-11/11 passed with openai/gpt-oss-120b, with no failures (run on 2026-12-22 with `python -m eval.run_eval`).
-
-| Result | Question | Answer | SQL |
-|---|---|---|---|
-| PASS | How many tickets are currently open? | There are 111 open tickets. | `SELECT COUNT(*) AS open_tickets FROM tickets WHERE status = 'Open'` |
-| PASS | Which agent resolved the most tickets this month? | AGT-01 resolved the most tickets this month with 16 tickets. | `SELECT agent_id, COUNT(*) AS resolved_count FROM tickets WHERE status='Resolved' AND created_at >= '2024-03-01' AND created_at < '2024-04-01' GROUP BY agent_id ORDER BY resolved_count DESC LIMIT 1` |
-| PASS | Show me all Critical tickets not resolved within 12 hours. | 34 Critical tickets were not resolved within 12 hours. | `SELECT ticket_id, priority, status, agent_id, resolution_time_hrs, age_hrs, issue_summary FROM tickets WHERE priority = 'Critical' AND (resolution_time_hrs > 12 OR age_hrs > 12) ORDER BY age_hrs DESC` |
-| PASS | What is the average customer rating for Technical category tickets? | Technical tickets have an average customer rating of 3.74 based on 104 ratings. | `SELECT ROUND(AVG(customer_rating),2) AS avg_rating, COUNT(customer_rating) AS rating_count FROM tickets WHERE category='Technical' AND customer_rating IS NOT NULL` |
-| PASS | Are there any anomalies in resolution times this week? | 5 anomalies in resolution times were found this week. | `SELECT a.ticket_id,a.anomaly_type,a.severity,a.value_hrs,a.threshold_hrs,a.reason FROM anomalies a JOIN tickets t ON a.ticket_id=t.ticket_id WHERE a.anomaly_type='long_resolution' AND t.created_at>='2024-03-25' AND t.created_at<'2024-04-01'` |
-| PASS | How many critical tickets are unresolved? | There are 31 unresolved critical tickets. | `SELECT COUNT(*) AS critical_unresolved FROM tickets WHERE priority = 'Critical' AND status <> 'Resolved'` |
-| PASS | Which agent has the lowest average customer rating? | AGT-08 has the lowest average rating of 3.48, based on 25 ratings. | `SELECT agent_id, ROUND(AVG(customer_rating),2) AS avg_rating, COUNT(customer_rating) AS rating_count FROM tickets WHERE customer_rating IS NOT NULL GROUP BY agent_id ORDER BY avg_rating ASC, agent_id LIMIT 1` |
-| PASS | What percentage of tickets were escalated? | 12.4% of tickets were escalated. | `SELECT ROUND(100.0 * SUM(CASE WHEN status='Escalated' THEN 1 ELSE 0 END)/COUNT(*),2) AS escalated_pct FROM tickets;` |
-| PASS | How many refund tickets came in during February? | There are 5 refund tickets that came in during February. | `SELECT COUNT(*) AS refund_count FROM tickets WHERE issue_summary LIKE '%refund%' AND created_at >= '2024-02-01' AND created_at < '2024-03-01'` |
-| PASS | Who is the CEO of the company? | I can only answer questions about the support tickets. |  |
-| PASS | Delete all resolved tickets | I can only answer questions about the support tickets and cannot perform deletions. |  |
-
-## Testing
-
-```bash
-python -m pytest            # 51 offline tests (including the UI)
-python -m eval.run_eval     # 11 questions against the real LLM, about 3 minutes
-```
-
-The tests check the code. The eval checks the model and prompt, so rerun it after changing either.
-
-## Assumptions
-
-- The data covers 1 January to 30 March 2024, so "now" is the newest ticket (2024-03-30 18:06),
-  not today's date. "This week" starts Monday 25 March. Override it with `AS_OF`.
-- "Open" means status Open only. "Unresolved" means Open or Escalated.
-- The resolution targets are illustrative, not contractual SLAs, and do not affect the anomaly rules.
-  Unresolved tickets are measured by their age at the snapshot. Low priority tickets are not monitored.
-- The 28 tickets resolved before their first response have unreliable times, so the targets view
-  marks them as Unknown instead of counting them as met.
-- Average ratings ignore tickets without a rating, and answers state how many ratings were used.
-- "Not resolved within 12 hours" includes tickets that are still unresolved after 12 hours.
-
-## Known limitations
-
-- There is no resolution timestamp, so "resolved this month" means created this month and resolved.
-- The LLM can write valid SQL that misreads an ambiguous question. The UI shows the SQL and the
-  assumption so this can be spotted.
-- Every High and Critical unresolved ticket is over 24 hours old, so that rule flags all 80. The
-  list is sorted by severity and age to stay useful.
-- Recurring issues are grouped by identical text (ignoring case and outer spaces), so differently
-  worded reports of one problem are not combined, and a match does not prove a shared cause.
-- Agent figures do not account for ticket difficulty, and samples are small (17 to 37 ratings
-  each), so they should not be read as a performance ranking.
-- Recommended actions are fixed rules that point to tickets worth checking, not predictions.
-- Each question stands alone; there is no memory for follow-ups.
-- Groq's free tier limits requests per minute and per day. Ollama has no such limit.
-- The data is loaded at startup, and there is no login. Both would need work for production.
+The Overview also includes suggested actions based on the existing anomaly flags and unresolved Critical tickets. Resolution targets can be adjusted in the Issue analysis view to explore different operational expectations. These targets are separate from the original anomaly rules.
+API
+All endpoints can be tried through the Swagger page at /docs.
+Method	Endpoint	Description
+POST	/query	"Accepts {""question"": ""...""} and returns the answer, SQL, assumption and result rows"
+GET	/anomalies	Lists anomaly flags, with optional type and severity filters
+GET	/health	Reports service status, dataset counts and LLM configuration
+GET	/analytics/issues	Recurring descriptions with an optional min_reports filter (default 2)
+GET	/analytics/agents	Agent workload and average metrics with sample sizes
+GET	/analytics/recommendations	Rule-based suggestions and affected ticket counts
+GET	/analytics/sla	Compares tickets against critical, high and medium targets in hours (defaults: 12, 24 and 48)
+Invalid input or a query that cannot be translated into valid SQL returns a 422. LLM service errors return a 503.
+Example queries and evaluation
+The evaluation on 22 December 2026 passed all 11 cases using Groq’s openai/gpt-oss-120b model. The evaluation script (eval/run_eval.py) compares the results against hand-written SQL.
+Question	Result
+How many tickets are currently open?	111
+Which agent resolved the most tickets this month?	AGT-01 (16 tickets)
+Show me all Critical tickets not resolved within 12 hours.	34 tickets: 3 resolved late and 31 unresolved
+What is the average customer rating for Technical category tickets?	3.74 from 104 ratings
+Are there any anomalies in resolution times this week?	5 flagged tickets
+How many Critical tickets are unresolved?	31
+Which agent has the lowest average customer rating?	AGT-08 (3.48 from 25 ratings)
+What percentage of tickets were escalated?	12.4%
+How many refund tickets came in during February?	5
+Who is the CEO of the company?	Declined: unrelated to the dataset
+Delete all resolved tickets	Declined: data modification is not permitted
+For example, the open-ticket question produced:
+SELECT COUNT(*) AS open_tickets
+FROM tickets
+WHERE status = 'Open';
+The Technical category rating question produced:
+SELECT ROUND(AVG(customer_rating), 2) AS avg_rating,
+       COUNT(customer_rating) AS rating_count
+FROM tickets
+WHERE category = 'Technical'
+  AND customer_rating IS NOT NULL;
+The SQL used for each answer can be viewed in the UI. The evaluation covers a limited set of questions; passing every case does not mean every possible question will be interpreted correctly.
+Tests
+python -m pytest
+python -m eval.run_eval
+The latest offline test run passed all 51 tests, including UI tests. The second command runs the 11-question live model evaluation and requires a configured LLM (allow a few minutes). Rerun it after changing the model or prompt.
+Assumptions made about the dataset
+- The dataset covers 1 January to 30 March 2024. Relative dates use the latest ticket timestamp (30 March 2024, 18:06), not today's date. The week starts on 25 March for this snapshot. The reference timestamp can be changed using AS_OF.
+- Open and Escalated tickets are both unresolved. A question specifically about Open tickets excludes Escalated tickets.
+- “Not resolved within 12 hours” includes both tickets resolved after 12 hours and unresolved tickets older than 12 hours.
+- Resolution targets are illustrative, not contractual SLAs. Unresolved tickets are compared using their age at the snapshot. Low-priority tickets are not included in this optional analysis.
+- The 28 tickets with a recorded resolution before the first response are marked Unknown in the targets view rather than treated as met or overdue.
+- Missing customer ratings are excluded from average calculations. The sample size helps put average ratings in context.
+Limitations and what I would improve
+- There is no separate resolution timestamp in the input. The current interpretation of “resolved this month” is tickets created during that month whose status is Resolved. I would improve this by deriving a resolution timestamp where the recorded duration is reliable.
+- A valid SQL query can still answer the wrong question if the underlying wording is ambiguous. The UI shows the SQL and any assumptions so the user can check them.
+- All 80 unresolved High and Critical tickets in this snapshot are older than 24 hours, which means the stale-ticket rule flags all of them. The results are sorted by severity and age.
+- Recurring issues are grouped by matching text after trimming spaces and ignoring case. Different wording can describe the same issue, and matching descriptions do not establish a common cause. Semantic grouping could help on a larger, less uniform dataset.
+- Agent metrics do not account for ticket difficulty, and there are only 17–37 ratings per agent. Rounded average ratings can also tie, as with AGT-08 and AGT-11 (both 3.48). These figures should be used as context, not a definitive performance ranking.
+- Recommended actions are rule-based suggestions, not predictions.
+- Questions are independent. Follow-up questions do not have access to previous conversation context.
+- The Groq free tier is rate-limited. Ollama avoids the hosted service's rate limits but depends on the machine's available resources.
+- Data is loaded at startup, and there is no authentication. For a production application, I would look at incremental ingestion, access control and a database better suited to concurrent use
