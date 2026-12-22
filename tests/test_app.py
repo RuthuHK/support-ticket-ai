@@ -172,7 +172,11 @@ def test_missing_key_is_explained(monkeypatch):
 # --- API ---
 def test_api_endpoints():
     with TestClient(app) as client:
-        assert client.get("/health").json()["data"]["tickets"] == 500
+        health = client.get("/health").json()["data"]
+        assert health["tickets"] == 500
+        assert health["status_counts"] == {"Open": 111, "Resolved": 327, "Escalated": 62}
+        assert sum(health["category_counts"].values()) == 500
+        assert set(health["category_counts"]) == {"Billing", "Technical", "General"}
         assert client.get("/anomalies").json()["total"] == 126
         assert client.get("/anomalies", params={"type": "long_resolution"}).json()["total"] == 18
         assert client.get("/anomalies", params={"type": "x"}).status_code == 422

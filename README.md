@@ -31,6 +31,14 @@ python run.py
 
 Without a key the app still starts, and anomaly detection works. Only questions need the LLM.
 
+The UI has three pages:
+
+- **Overview:** ticket counts, resolution rate, status and category breakdowns, and an anomaly summary.
+- **Ask a question:** suggested questions, answers, the generated SQL and CSV export.
+- **Review anomalies:** type and severity filters, the reason for each flag and CSV export.
+
+The Overview figures come from the API, not the LLM. "Unresolved" includes Open and Escalated.
+
 ## Architecture
 
 ```
@@ -82,7 +90,7 @@ authorizer that denies anything except reading, one statement at a time, a 3 sec
 |---|---|---|
 | POST | `/query` | Body `{"question": "..."}`. Returns the answer, SQL, assumption and rows. |
 | GET | `/anomalies` | Optional `type` and `severity` filters |
-| GET | `/health` | Service, data and LLM configuration status |
+| GET | `/health` | Service status, ticket counts by status and category, and LLM configuration |
 
 Errors: `422` for invalid input or a question that could not become valid SQL, `503` for LLM problems.
 
@@ -120,7 +128,7 @@ These expected values come from hand-written SQL in `eval/run_eval.py`.
 ## Testing
 
 ```bash
-python -m pytest            # 34 offline tests with a fake LLM
+python -m pytest            # 40 offline tests (including the UI)
 python -m eval.run_eval     # 11 questions against the real LLM, about 3 minutes
 ```
 

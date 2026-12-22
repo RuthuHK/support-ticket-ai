@@ -99,5 +99,7 @@ def build_database(source: Path, db_path: Path, as_of: str | None = None) -> dic
         anomalies.to_sql("anomalies", conn, if_exists="append", index=False)
 
     return {"tickets": len(df), "anomalies": len(anomalies),
+            "status_counts": {str(k): int(v) for k, v in df["status"].value_counts().items()},
+            "category_counts": {str(k): int(v) for k, v in df["category"].value_counts().items()},
             "first_ticket": f"{first:%Y-%m-%d %H:%M}", "last_ticket": f"{last:%Y-%m-%d %H:%M}",
             "as_of": f"{now:%Y-%m-%d %H:%M}"}
